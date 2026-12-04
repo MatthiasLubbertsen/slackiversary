@@ -1,0 +1,6 @@
+.git
+docs
+e2e
+test
+data/var
+*.md
