@@ -1,0 +1,39 @@
+# Slackiversary behind Traefik, authenticated by Tinyauth (forward-auth).
+# The app itself has no login and publishes no port: the ONLY way in is
+# through Traefik, whose router below applies the tinyauth@docker middleware.
+#
+#   cp .env.example .env   # fill in SLACK_TOKEN and SLACKIVERSARY_HOST
+#   docker compose up -d --build
+services:
+  slackiversary:
+    build: .
+    image: ${SLACKIVERSARY_IMAGE:-ghcr.io/matthiaslubbertsen/slackiversary:latest}   # published by CI; `--build` builds locally instead
+    restart: unless-stopped
+    environment:
+      SLACK_TOKEN: ${SLACK_TOKEN:-}              # xoxb-... / xoxp-...  (scopes: emoji:read, channels:read, users:read)
+      DIRECTORY_URL: ${DIRECTORY_URL:-}          # optional: look channels/people up live instead of mirroring 100k channels (see README)
+      ANNIVERSARY: ${ANNIVERSARY:-12-21T15:53}   # MM-DDTHH:MM in the zone below
+      ANNIVERSARY_TZ: ${ANNIVERSARY_TZ:-Europe/Amsterdam}
+      WORKSPACE_NAME: ${WORKSPACE_NAME:-Hack Club}
+    volumes:
+      - slackiversary-data:/data                 # draft, history, Slack caches
+    expose:
+      - "8080"                                   # reachable by Traefik on the shared network only
+    networks: [traefik]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
+      - traefik.http.routers.slackiversary.rule=Host(`${SLACKIVERSARY_HOST:?set SLACKIVERSARY_HOST in .env}`)
+      - traefik.http.routers.slackiversary.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.slackiversary.tls=true
+      # - traefik.http.routers.slackiversary.tls.certresolver=letsencrypt
+      - traefik.http.routers.slackiversary.middlewares=tinyauth@docker
+      - traefik.http.services.slackiversary.loadbalancer.server.port=8080
+
+volumes:
+  slackiversary-data:
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}

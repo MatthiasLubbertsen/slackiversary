@@ -1,0 +1,104 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testServer(t *testing.T) *Server {
+	ws := testWS()
+	return NewServer(Config{AnniversaryAt: "12-21T15:53", AnniversaryTZ: "Europe/Amsterdam", FallbackTeam: "Hack Club"}, ws, NewDraftStore(t.TempDir()))
+}
+
+func do(s *Server, method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	return w
+}
+
+func TestRemoteUserHeaderSelectsDraftAndInit(t *testing.T) {
+	s := testServer(t)
+	h := map[string]string{"Remote-User": "matthias", "Remote-Name": "Matthias"}
+	if w := do(s, "PUT", "/api/draft", `{"text":"hello","baseRev":0}`, h); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var d Draft
+	json.Unmarshal(do(s, "GET", "/api/draft", "", h).Body.Bytes(), &d)
+	if d.Text != "hello" {
+		t.Fatalf("%+v", d)
+	}
+	json.Unmarshal(do(s, "GET", "/api/draft", "", map[string]string{"Remote-User": "other"}).Body.Bytes(), &d)
+	if d.Text != "" {
+		t.Fatal("drafts leaked across users")
+	}
+	var init map[string]any
+	json.Unmarshal(do(s, "GET", "/api/init", "", h).Body.Bytes(), &init)
+	if init["user"] != "matthias" || init["name"] != "Matthias" || init["team"] != "Hack Club" {
+		t.Fatalf("%v", init)
+	}
+}
+
+func TestPutConflictReturns409WithCurrent(t *testing.T) {
+	s := testServer(t)
+	do(s, "PUT", "/api/draft", `{"text":"a","baseRev":0}`, nil)
+	w := do(s, "PUT", "/api/draft", `{"text":"b","baseRev":0}`, nil)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"text":"a"`) {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestMutationsRequireJSON(t *testing.T) {
+	s := testServer(t)
+	r := httptest.NewRequest("PUT", "/api/draft", strings.NewReader(`{}`))
+	r.Header.Set("Content-Type", "text/plain")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 415 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestResolveAndSuggest(t *testing.T) {
+	s := testServer(t)
+	w := do(s, "POST", "/api/resolve", `{"emoji":["parrot","wave","nope"],"channels":["ship"],"userNames":["alex","zed zed"],"userIds":["U1"]}`, nil)
+	var r struct {
+		Emoji     map[string]EmojiRes
+		Channels  map[string]Channel
+		UsersByID map[string]userOut   `json:"usersById"`
+		ByName    map[string][]userOut `json:"usersByName"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &r)
+	if r.Emoji["parrot"].URL == "" || r.Emoji["wave"].Char == "" || len(r.Emoji) != 2 || r.Channels["ship"].ID != "C1" || len(r.ByName["alex"]) != 2 || r.UsersByID["U1"].Name != "alex" {
+		t.Fatalf("%s", w.Body.String())
+	}
+	w = do(s, "GET", "/api/suggest?type=channel&q=ship", "", nil)
+	if !strings.Contains(w.Body.String(), `"ship"`) {
+		t.Fatal(w.Body.String())
+	}
+	if do(s, "GET", "/api/suggest?type=zzz", "", nil).Code != 400 {
+		t.Fatal("bad type accepted")
+	}
+}
+
+func TestStaticAndSecurityHeaders(t *testing.T) {
+	s := testServer(t)
+	w := do(s, "GET", "/", "", nil)
+	if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self'") || w.Header().Get("ETag") == "" {
+		t.Fatalf("%d %v", w.Code, w.Header())
+	}
+	if do(s, "GET", "/mrkdwn.js", "", nil).Code != 200 || do(s, "GET", "/nope", "", nil).Code != 404 {
+		t.Fatal("static routing")
+	}
+	_ = time.Now
+}

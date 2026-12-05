@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Slackiversary</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234a154b'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle'%3E%F0%9F%8E%89%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">🎉</span><b>Slackiversary</b></div>
+  <span class="chip anniv" id="annivChip"></span>
+  <div class="spacer"></div>
+  <span class="save" id="saveState" aria-live="polite">Loading…</span>
+  <span class="counter" id="counter"></span>
+  <div class="seg" role="group" aria-label="What a drag moves">
+    <button data-layout="line" title="Drag single lines">≡</button>
+    <button data-layout="para" title="Drag whole paragraphs (blank-line separated)">¶</button>
+  </div>
+  <button id="btnHistory" class="btn ghost">History</button>
+  <div class="split-btn">
+    <button id="btnCopy" class="btn primary">Copy for Slack</button>
+    <button id="btnCopyMenu" class="btn primary caret" aria-haspopup="true" aria-label="More copy options">▾</button>
+    <div id="copyMenu" class="menu" hidden>
+      <button data-copy="composer"><b>For the Slack composer</b><small>Rich text, with plain text as fallback. Slack only makes real @ / # pills from its own menu, so re-pick those after pasting.</small></button>
+      <button data-copy="mrkdwn"><b>mrkdwn with IDs</b><small>&lt;@U…&gt; &lt;#C…&gt; &lt;!channel&gt;, escaped. For the API, webhooks, Workflow Builder.</small></button>
+      <button data-copy="plain"><b>Plain text</b><small>Exactly what you typed.</small></button>
+    </div>
+  </div>
+</header>
+
+<div id="banner" class="banner" hidden></div>
+
+<main class="stage" id="scroll">
+  <div class="col">
+    <article class="msg">
+      <div class="avatar" id="msgAvatar">Y</div>
+      <div class="msg-main">
+        <div class="msg-head"><b id="msgName">You</b><span class="ts" id="msgTime"></span></div>
+        <div id="blocks" class="msg-body blocks"></div>
+      </div>
+    </article>
+    <div id="issues" class="issues" hidden></div>
+    <div class="tail" id="tail" title="Click to add a line"></div>
+  </div>
+</main>
+
+<footer class="foot" id="foot"></footer>
+
+<div id="popup" class="popup" hidden role="listbox"></div>
+<dialog id="historyDlg">
+  <form method="dialog" class="dlg-head"><b>Earlier versions</b><button class="btn ghost">Close</button></form>
+  <div class="dlg-body"><ul id="historyList" class="history"></ul></div>
+</dialog>
+<div id="toast" class="toast" hidden></div>
+
+<script src="/mrkdwn.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

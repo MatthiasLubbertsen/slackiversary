@@ -1,0 +1,7 @@
+/slackiversary
+/mockslack
+/data/cache/
+/var/
+*.log
+node_modules/
+/data/var/
