@@ -57,8 +57,11 @@ Slack's composer decides what to do with the clipboard, and **I could not test a
 
 ```sh
 cp .env.example .env     # SLACKIVERSARY_HOST, SLACK_TOKEN (and optionally DIRECTORY_URL)
-docker compose up -d --build
+docker compose up -d            # pulls ghcr.io/matthiaslubbertsen/slackiversary:latest (built by CI, amd64 + arm64)
+docker compose up -d --build    # or build it locally
 ```
+
+CI (`.github/workflows/docker.yml`) runs the tests, builds the image on every PR, and pushes to GHCR from `main`. If the package is private, `docker login ghcr.io` first or make it public.
 
 The app trusts the `Remote-User` / `Remote-Name` headers only to decide whose draft it is and what name to show on the message; it makes no access decisions. Because of that it **must not be reachable except through Traefik** (the compose file only `expose`s the port). If the headers don't arrive, make sure your Tinyauth middleware lists them in `authResponseHeaders` (e.g. `remote-user,remote-name`); the app works without them, using one shared `default` draft.
 

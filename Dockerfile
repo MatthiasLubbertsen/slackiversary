@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.24-alpine AS build
+# Build on the native platform and cross-compile, so arm64 images don't need emulation.
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS build
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod ./
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/slackiversary .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/slackiversary .
 
 FROM alpine:3.20
 # ca-certificates: the Slack API is HTTPS. tzdata: not needed by the app, but handy for logs.

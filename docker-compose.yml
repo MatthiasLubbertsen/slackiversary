@@ -7,7 +7,7 @@
 services:
   slackiversary:
     build: .
-    image: slackiversary:latest
+    image: ${SLACKIVERSARY_IMAGE:-ghcr.io/matthiaslubbertsen/slackiversary:latest}   # published by CI; `--build` builds locally instead
     restart: unless-stopped
     environment:
       SLACK_TOKEN: ${SLACK_TOKEN:-}              # xoxb-... / xoxp-...  (scopes: emoji:read, channels:read, users:read)
