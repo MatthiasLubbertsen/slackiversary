@@ -7,7 +7,8 @@ A small editor for writing one long, personal Slack post (a Slackiversary thank-
 * **Go, single static binary** (stdlib only), dark UI, no build step.
 * **Renders like Slack**: `:emoji:` (standard and the workspace's custom images, aliases, skin tones), `#channel` links, `@person` pills, `@channel`/`@here`, and mrkdwn (bold, italic, strike, code, code blocks, quotes, lists, links).
 * **Autocomplete** for `:`, `#` and `@` while you type. Display names with spaces, brackets or unicode (`Kate (凯特)`) work; the pick is pinned to the person's Slack ID.
-* **Autosave** to the server (one draft for the whole app), 2-tab conflict detection, crash recovery, and a version history.
+* **Several drafts** side by side (the Drafts button): start a new one, switch, delete. Each has its own autosave and history.
+* **Autosave** to the server, 2-tab conflict detection, crash recovery, and a version history.
 * **Drag lines** (≡) or whole paragraphs (¶) to reorder. `Alt`+`↑/↓` moves the line you're editing.
 * **Copy for Slack**: rich text + plain fallback, or mrkdwn with real IDs for the API.
 * Auth is not built in: Tinyauth via Traefik forward-auth (see below).
@@ -64,9 +65,9 @@ docker compose up -d --build    # or build it locally
 
 CI (`.github/workflows/docker.yml`) runs the tests, builds the image on every PR, and pushes to GHCR from `main`. If the package is private, `docker login ghcr.io` first or make it public.
 
-This is a **single-user app: there is exactly one draft**, and everyone who can reach the app sees and edits it. Who is logged in does not matter, and neither does whether anyone is: a Tinyauth IP bypass (no login from a trusted address, e.g. for an iframe in Home Assistant) gets the same draft as a logged-in session. The `Remote-Name` / `Remote-User` headers are only used as the name on the message preview, and `AUTHOR_NAME` overrides them (set it if you use an IP bypass, since a bypassed request carries no headers). The app makes no access decisions at all, so it **must not be reachable except through Traefik** (the compose file only `expose`s the port).
+This is a **single-user app**: drafts belong to nobody, and everyone who can reach the app sees and edits the same set of drafts. Who is logged in does not matter, and neither does whether anyone is: a Tinyauth IP bypass (no login from a trusted address) gets exactly what a logged-in session gets. The `Remote-Name` / `Remote-User` headers are only used as the name on the message preview, and `AUTHOR_NAME` overrides them (set it if you use an IP bypass, since a bypassed request carries no headers and the preview would say "You"). The app makes no access decisions at all, so it **must not be reachable except through Traefik** (the compose file only `expose`s the port).
 
-Upgrading from the per-user version: on first start the most recently edited non-empty per-user draft (with its history) becomes the single draft. Other per-user folders are left in `DATA_DIR/drafts/`.
+Each draft is a folder in `DATA_DIR/drafts/<id>/` (`draft.json` + `history/`), and the address bar carries the open one as `/?d=<id>`; without it you get the most recently edited draft. Deleting a draft moves its folder to `DATA_DIR/drafts/.trash/`, so a wrong click can be undone by hand. Upgrading from the per-user version needs nothing: the old per-user folders have the same layout and simply show up as drafts.
 
 ## Development & tests
 

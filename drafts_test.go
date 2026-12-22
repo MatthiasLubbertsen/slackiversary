@@ -5,77 +5,114 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestDraftSaveConflictAndRevisions(t *testing.T) {
 	s := NewDraftStore(t.TempDir())
-	d, err := s.Save(Draft{Text: "one"}, 0, false)
+	d, err := s.Save("a", Draft{Text: "one"}, 0, false)
 	if err != nil || d.Rev != 1 {
 		t.Fatal(err, d)
 	}
-	if _, err := s.Save(Draft{Text: "two"}, 0, false); !errors.Is(err, ErrConflict) {
+	if _, err := s.Save("a", Draft{Text: "two"}, 0, false); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale base must conflict, got %v", err)
 	}
-	if d, _ = s.Save(Draft{Text: "two"}, 1, false); d.Rev != 2 {
+	if d, _ = s.Save("a", Draft{Text: "two"}, 1, false); d.Rev != 2 {
 		t.Fatal(d)
 	}
-	if d, _ = s.Save(Draft{Text: "three"}, 0, true); d.Rev != 3 {
+	if d, _ = s.Save("a", Draft{Text: "three"}, 0, true); d.Rev != 3 {
 		t.Fatalf("force overwrites: %+v", d)
 	}
-	if d, _ = s.Save(Draft{Text: "three"}, 3, false); d.Rev != 3 {
+	if d, _ = s.Save("a", Draft{Text: "three"}, 3, false); d.Rev != 3 {
 		t.Fatal("unchanged save must not bump rev")
 	}
 }
 
-func writeLegacy(t *testing.T, dir, user string, d Draft, snaps ...Draft) {
-	t.Helper()
-	if err := writeJSONAtomic(filepath.Join(dir, user, "draft.json"), d); err != nil {
+func TestMultipleDraftsListNewestFirstAndDelete(t *testing.T) {
+	s := NewDraftStore(t.TempDir())
+	if len(s.List()) != 0 {
+		t.Fatal("fresh store must be empty")
+	}
+	a, b := s.NewID(), s.NewID()
+	if a == b {
+		t.Fatal("ids must differ")
+	}
+	s.Save(a, Draft{Text: "first post"}, 0, false)
+	time.Sleep(2 * time.Millisecond)
+	s.Save(b, Draft{Text: "second   post\nwith a second line"}, 0, false)
+	// an untouched new draft is not stored at all
+	s.Save(s.NewID(), Draft{Text: ""}, 0, false)
+	l := s.List()
+	if len(l) != 2 || l[0].ID != b || l[0].Preview != "second post with a second line" || l[1].ID != a || l[1].Chars != 10 {
+		t.Fatalf("%+v", l)
+	}
+	// drafts do not bleed into each other
+	if d, _ := s.Get(a); d.Text != "first post" || d.Rev != 1 {
+		t.Fatalf("%+v", d)
+	}
+	time.Sleep(2 * time.Millisecond)
+	s.Save(a, Draft{Text: "first post, edited"}, 1, false)
+	if l = s.List(); l[0].ID != a {
+		t.Fatalf("edited draft must move to the top: %+v", l)
+	}
+	if err := s.Delete(b); err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range snaps {
-		name := fmt.Sprintf("%016d-r%d.json", o.UpdatedAt.UnixMilli(), o.Rev)
-		if err := writeJSONAtomic(filepath.Join(dir, user, "history", name), o); err != nil {
-			t.Fatal(err)
+	if l = s.List(); len(l) != 1 || l[0].ID != a {
+		t.Fatalf("%+v", l)
+	}
+	if d, _ := s.Get(b); d.Text != "" {
+		t.Fatal("deleted draft still readable")
+	}
+	// deleted means moved aside, not destroyed
+	if es, _ := os.ReadDir(filepath.Join(s.dir, ".trash")); len(es) != 1 {
+		t.Fatalf("trash: %v", es)
+	}
+	if s.Delete(b) == nil {
+		t.Fatal("deleting twice must fail")
+	}
+}
+
+func TestOldPerUserFoldersShowUpAsDrafts(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Now().UTC().Add(-time.Hour)
+	if err := writeJSONAtomic(filepath.Join(dir, "matthias", "draft.json"), Draft{Text: "the real post", Rev: 7, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	old := Draft{Text: "older", Rev: 3, UpdatedAt: at.Add(-time.Hour)}
+	if err := writeJSONAtomic(filepath.Join(dir, "matthias", "history", fmt.Sprintf("%016d-r%d.json", old.UpdatedAt.UnixMilli(), old.Rev)), old); err != nil {
+		t.Fatal(err)
+	}
+	s := NewDraftStore(dir)
+	l := s.List()
+	if len(l) != 1 || l[0].ID != "matthias" || l[0].Rev != 7 {
+		t.Fatalf("%+v", l)
+	}
+	if vs := s.Versions("matthias"); len(vs) != 1 || vs[0].Preview != "older" {
+		t.Fatalf("history lost: %+v", vs)
+	}
+	if d, err := s.Save("matthias", Draft{Text: "the real post, continued"}, 7, false); err != nil || d.Rev != 8 {
+		t.Fatalf("%+v %v", d, err)
+	}
+}
+
+func TestBadDraftIDsAreRejected(t *testing.T) {
+	s := NewDraftStore(t.TempDir())
+	for _, id := range []string{"", "../x", "a/b", "..", ".trash", "a..b", "UPPER", strings.Repeat("a", 65)} {
+		if _, err := s.Save(id, Draft{Text: "evil"}, 0, false); !errors.Is(err, ErrBadID) {
+			t.Fatalf("%q accepted: %v", id, err)
+		}
+		if _, err := s.Get(id); !errors.Is(err, ErrBadID) {
+			t.Fatalf("%q readable: %v", id, err)
+		}
+		if err := s.Delete(id); !errors.Is(err, ErrBadID) {
+			t.Fatalf("%q deletable: %v", id, err)
 		}
 	}
-}
-
-func TestLegacyPerUserDraftIsAdoptedWithHistory(t *testing.T) {
-	dir := t.TempDir()
-	now := time.Now().UTC()
-	writeLegacy(t, dir, "matthias", Draft{Text: "the real post", Rev: 7, UpdatedAt: now.Add(-time.Hour)},
-		Draft{Text: "older", Rev: 3, UpdatedAt: now.Add(-2 * time.Hour)})
-	writeLegacy(t, dir, "ssu", Draft{Text: "stale", Rev: 2, UpdatedAt: now.Add(-48 * time.Hour)})
-	// an anonymous visit that saved nothing useful must never win, however recent
-	writeLegacy(t, dir, "default", Draft{Text: "  ", Rev: 1, UpdatedAt: now})
-
-	s := NewDraftStore(dir)
-	d, err := s.Get()
-	if err != nil || d.Text != "the real post" || d.Rev != 7 {
-		t.Fatalf("wrong draft adopted: %+v %v", d, err)
-	}
-	if vs := s.Versions(); len(vs) != 1 || vs[0].Preview != "older" {
-		t.Fatalf("history not adopted: %+v", vs)
-	}
-	// saving continues from the adopted revision
-	if d, err = s.Save(Draft{Text: "the real post, continued"}, 7, false); err != nil || d.Rev != 8 {
-		t.Fatalf("%+v %v", d, err)
-	}
-	// a restart must not migrate again (and must not pick up ssu's draft)
-	if d, _ = NewDraftStore(dir).Get(); d.Text != "the real post, continued" {
-		t.Fatalf("second start changed the draft: %+v", d)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "ssu", "draft.json")); err != nil {
-		t.Fatal("other per-user drafts must be left on disk")
-	}
-}
-
-func TestFreshStoreStartsEmpty(t *testing.T) {
-	s := NewDraftStore(filepath.Join(t.TempDir(), "nope"))
-	if d, err := s.Get(); err != nil || d.Text != "" || d.Rev != 0 {
-		t.Fatalf("%+v %v", d, err)
+	if es, _ := os.ReadDir(s.dir); len(es) != 0 {
+		t.Fatalf("something was written: %v", es)
 	}
 }
 
@@ -83,22 +120,22 @@ func TestSnapshotsAndRestore(t *testing.T) {
 	s := NewDraftStore(t.TempDir())
 	s.SnapshotEvery = 0
 	for i, txt := range []string{"v1", "v2", "v3"} {
-		if _, err := s.Save(Draft{Text: txt}, int64(i), false); err != nil {
+		if _, err := s.Save("a", Draft{Text: txt}, int64(i), false); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	vs := s.Versions()
+	vs := s.Versions("a")
 	if len(vs) != 2 || vs[0].Preview != "v2" {
 		t.Fatalf("versions: %+v", vs)
 	}
-	d, err := s.Restore(vs[1].ID) // v1
+	d, err := s.Restore("a", vs[1].ID) // v1
 	if err != nil || d.Text != "v1" || d.Rev != 4 {
 		t.Fatalf("%+v %v", d, err)
 	}
 	// restoring snapshotted v3 first, so it is not lost
 	found := false
-	for _, v := range s.Versions() {
+	for _, v := range s.Versions("a") {
 		if v.Preview == "v3" {
 			found = true
 		}
@@ -106,7 +143,7 @@ func TestSnapshotsAndRestore(t *testing.T) {
 	if !found {
 		t.Fatal("current text was not snapshotted before restore")
 	}
-	if _, err := s.Version("../../x"); err == nil {
+	if _, err := s.Version("a", "../../x"); err == nil {
 		t.Fatal("bad id accepted")
 	}
 }

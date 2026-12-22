@@ -51,6 +51,63 @@ func TestOneDraftWhoeverAsks(t *testing.T) {
 	}
 }
 
+func TestDraftsAPI(t *testing.T) {
+	s := testServer(t)
+	type out struct {
+		ID   string `json:"id"`
+		Text string `json:"text"`
+		Rev  int64  `json:"rev"`
+	}
+	get := func(q string) (o out) {
+		json.Unmarshal(do(s, "GET", "/api/draft"+q, "", nil).Body.Bytes(), &o)
+		return
+	}
+	list := func() []DraftInfo {
+		var l struct{ Drafts []DraftInfo }
+		json.Unmarshal(do(s, "GET", "/api/drafts", "", nil).Body.Bytes(), &l)
+		return l.Drafts
+	}
+	first := get("")
+	if first.ID == "" || first.Text != "" || len(list()) != 0 {
+		t.Fatalf("empty app: %+v %v", first, list())
+	}
+	do(s, "PUT", "/api/draft?d="+first.ID, `{"text":"post one","baseRev":0}`, nil)
+	var nw out
+	json.Unmarshal(do(s, "POST", "/api/drafts", "{}", nil).Body.Bytes(), &nw)
+	if nw.ID == "" || nw.ID == first.ID {
+		t.Fatalf("new id: %+v", nw)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if w := do(s, "PUT", "/api/draft?d="+nw.ID, `{"text":"post two","baseRev":0}`, nil); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if l := list(); len(l) != 2 || l[0].ID != nw.ID || l[1].Preview != "post one" {
+		t.Fatalf("%+v", l)
+	}
+	if a, b := get("?d="+first.ID), get("?d="+nw.ID); a.Text != "post one" || b.Text != "post two" {
+		t.Fatalf("%+v %+v", a, b)
+	}
+	// no ?d= means the most recently edited draft
+	if d := get(""); d.ID != nw.ID {
+		t.Fatalf("default draft: %+v", d)
+	}
+	if w := do(s, "DELETE", "/api/drafts/"+nw.ID, "{}", nil); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if d := get(""); d.ID != first.ID || len(list()) != 1 {
+		t.Fatalf("after delete: %+v", d)
+	}
+	if w := do(s, "DELETE", "/api/drafts/"+nw.ID, "{}", nil); w.Code != 404 {
+		t.Fatalf("delete twice: %d", w.Code)
+	}
+	if w := do(s, "GET", "/api/draft?d=../../etc", "", nil); w.Code != 400 {
+		t.Fatalf("bad id: %d", w.Code)
+	}
+	if w := do(s, "PUT", "/api/draft?d=A%2Fb", `{"text":"x","baseRev":0}`, nil); w.Code != 400 {
+		t.Fatalf("bad id on save: %d", w.Code)
+	}
+}
+
 func TestInitName(t *testing.T) {
 	s := testServer(t)
 	name := func(hdr map[string]string) any {
