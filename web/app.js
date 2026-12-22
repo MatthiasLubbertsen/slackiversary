@@ -430,7 +430,8 @@
     for (const k of Object.keys(S.refs)) if (used.has(k)) refs[k] = S.refs[k];
     return { text: t, refs, mode: S.layout };
   }
-  const backupKey = () => 'slackiversary:backup:' + (S.me.user || 'default');
+  const backupKey = () => 'slackiversary:backup:' + S.id; // crash backup, one per draft
+  const dq = () => '?d=' + encodeURIComponent(S.id);
   function backup() { try { localStorage.setItem(backupKey(), JSON.stringify({ ...currentDraft(), baseRev: S.rev, at: Date.now() })); } catch (e) { /* quota */ } }
 
   async function save(force) {
@@ -441,7 +442,7 @@
     S.saving = true; const seq = S.editSeq, d = currentDraft();
     setSave('saving');
     try {
-      const r = await fetch('/api/draft', { method: 'PUT', headers: JSONH, body: JSON.stringify({ ...d, baseRev: S.rev, force: !!force }) });
+      const r = await fetch('/api/draft' + dq(), { method: 'PUT', headers: JSONH, body: JSON.stringify({ ...d, baseRev: S.rev, force: !!force }) });
       if (r.status === 409) { showConflict((await r.json()).current); return; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json();
@@ -452,7 +453,7 @@
   }
   function flushOnLeave() {
     if (!S.dirty || S.conflict) return;
-    try { fetch('/api/draft', { method: 'PUT', headers: JSONH, keepalive: true, body: JSON.stringify({ ...currentDraft(), baseRev: S.rev }) }); } catch (e) { /* localStorage has it */ }
+    try { fetch('/api/draft' + dq(), { method: 'PUT', headers: JSONH, keepalive: true, body: JSON.stringify({ ...currentDraft(), baseRev: S.rev }) }); } catch (e) { /* localStorage has it */ }
   }
   window.addEventListener('pagehide', flushOnLeave);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { clearTimeout(S.saveTimer); save(); } });
@@ -510,16 +511,58 @@
     const dlg = $('#historyDlg'), ul = $('#historyList');
     ul.innerHTML = '<li><span class="hint">Loading…</span></li>'; dlg.showModal();
     try {
-      const j = await (await fetch('/api/draft/versions')).json();
+      const j = await (await fetch('/api/draft/versions' + dq())).json();
       if (!j.versions.length) { ul.innerHTML = '<li><span class="hint">No earlier versions yet. A snapshot is kept at most every couple of minutes while you write.</span></li>'; return; }
       ul.innerHTML = j.versions.map((v) => `<li><div class="meta"><b>${new Date(v.updatedAt).toLocaleString()}</b> <span class="hint">· ${fmt(v.chars)} chars</span><small>${M.esc(v.preview || '(empty)')}</small></div><button class="btn" data-restore="${M.esc(v.id)}">Restore</button></li>`).join('');
     } catch (e) { ul.innerHTML = '<li><span class="hint">Could not load history.</span></li>'; }
   });
   $('#historyList').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-restore]'); if (!b) return;
-    const r = await fetch('/api/draft/restore', { method: 'POST', headers: JSONH, body: JSON.stringify({ id: b.dataset.restore }) });
+    const r = await fetch('/api/draft/restore' + dq(), { method: 'POST', headers: JSONH, body: JSON.stringify({ id: b.dataset.restore }) });
     if (!r.ok) return toast('Restore failed');
     $('#historyDlg').close(); loadDraft(await r.json()); toast('Restored. Your previous text is in History too.');
+  });
+
+  /* --------------------------------------------------------------- drafts */
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // get every pending edit onto the server before leaving this draft
+  async function settle() {
+    for (let i = 0; i < 50 && (S.dirty || S.saving) && !S.conflict; i++) { if (S.saving) await sleep(100); else { clearTimeout(S.saveTimer); await save(); } }
+    return !S.dirty;
+  }
+  async function openDraft(id) {
+    if (!(await settle()) && !S.conflict) return toast('Could not save this draft yet, so staying here.');
+    location.href = '/?d=' + encodeURIComponent(id);
+  }
+  async function renderDrafts() {
+    const ul = $('#draftList');
+    try {
+      await settle();
+      const j = await (await fetch('/api/drafts')).json();
+      const rows = j.drafts.slice();
+      if (!rows.some((x) => x.id === S.id)) rows.unshift({ id: S.id, chars: 0, preview: '', fresh: true });
+      ul.innerHTML = rows.map((x) => {
+        const cur = x.id === S.id;
+        return `<li class="${cur ? 'cur' : ''}"><div class="meta"><b>${x.fresh ? 'New draft' : ago(x.updatedAt)}</b> <span class="hint">· ${fmt(x.chars)} chars${cur ? ' · open now' : ''}</span><small>${M.esc(x.preview || '(empty)')}</small></div>`
+          + (cur ? '' : `<button class="btn" data-open="${M.esc(x.id)}">Open</button>`)
+          + (x.fresh ? '' : `<button class="btn ghost danger" data-del="${M.esc(x.id)}">Delete</button>`) + '</li>';
+      }).join('');
+    } catch (e) { ul.innerHTML = '<li><span class="hint">Could not load your drafts.</span></li>'; }
+  }
+  $('#btnDrafts').addEventListener('click', () => { $('#draftList').innerHTML = '<li><span class="hint">Loading…</span></li>'; $('#draftsDlg').showModal(); renderDrafts(); });
+  $('#btnNewDraft').addEventListener('click', async () => {
+    try { const r = await fetch('/api/drafts', { method: 'POST', headers: JSONH, body: '{}' }); if (!r.ok) throw 0; openDraft((await r.json()).id); } catch (e) { toast('Could not start a new draft'); }
+  });
+  $('#draftList').addEventListener('click', async (e) => {
+    const o = e.target.closest('[data-open]'); if (o) return openDraft(o.dataset.open);
+    const b = e.target.closest('[data-del]'); if (!b) return;
+    if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Really delete?'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = 'Delete'; } }, 4000); return; }
+    const id = b.dataset.del;
+    if (id === S.id) { clearTimeout(S.saveTimer); S.dirty = false; S.conflict = null; }
+    const r = await fetch('/api/drafts/' + encodeURIComponent(id), { method: 'DELETE', headers: JSONH, body: '{}' });
+    if (!r.ok) return toast('Delete failed');
+    if (id === S.id) { try { localStorage.removeItem(backupKey()); } catch (e2) { /* ignore */ } location.href = '/'; return; }
+    toast('Draft deleted'); renderDrafts();
   });
 
   /* ------------------------------------------------ header + footer status */
@@ -582,15 +625,23 @@
   async function boot() {
     let init = {};
     try { init = await (await fetch('/api/init')).json(); } catch (e) { showBanner('Cannot reach the server.', 'err'); }
-    S.me = { user: init.user || '', name: init.name || '' }; S.team = init.team || ''; S.anniv = init.anniversary; S.status = init.status;
+    S.me = { name: init.name || '' }; S.team = init.team || ''; S.anniv = init.anniversary; S.status = init.status;
     if (init.limits) S.limits = init.limits;
     S.teamUrl = (init.status && init.status.teamUrl) || '';
-    const who = S.me.name || S.me.user || 'You';
+    const who = S.me.name || 'You';
     $('#msgName').textContent = who; $('#msgAvatar').textContent = who.trim()[0].toUpperCase();
     $('#msgTime').textContent = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
     renderAnniv(); setInterval(renderAnniv, 30000); renderStatus();
     let d = { text: '', rev: 0 };
-    try { d = await (await fetch('/api/draft')).json(); } catch (e) { showBanner('Could not load your draft from the server.', 'err'); }
+    // which draft: ?d=<id> in the address, else the server picks the most recently edited one
+    const want = new URLSearchParams(location.search).get('d');
+    try {
+      const r = await fetch('/api/draft' + (want ? '?d=' + encodeURIComponent(want) : ''));
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      d = await r.json();
+    } catch (e) { showBanner('Could not load your draft from the server.', 'err'); }
+    S.id = d.id || want || '';
+    if (S.id && want !== S.id) history.replaceState(null, '', '/?d=' + encodeURIComponent(S.id));
     loadDraft(d);
     // crash / closed-tab recovery: a local copy made on top of the same server revision but never saved
     try {

@@ -27,6 +27,10 @@ type Config struct {
 	AnniversaryAt string // "12-21T15:53"
 	AnniversaryTZ string
 	FallbackTeam  string
+	AuthorName    string // optional fixed name on the message preview
+	// FrameAncestors is a CSP frame-ancestors source list ("*", or origins
+	// separated by spaces). Empty means the app cannot be framed.
+	FrameAncestors string
 }
 
 type Server struct {
@@ -48,6 +52,9 @@ func NewServer(cfg Config, ws *Workspace, drafts *DraftStore) *Server {
 	s.mux.HandleFunc("GET /api/suggest", s.handleSuggest)
 	s.mux.HandleFunc("POST /api/resolve", s.handleResolve)
 	s.mux.HandleFunc("POST /api/refresh", s.handleRefresh)
+	s.mux.HandleFunc("GET /api/drafts", s.handleListDrafts)
+	s.mux.HandleFunc("POST /api/drafts", s.handleNewDraft)
+	s.mux.HandleFunc("DELETE /api/drafts/{id}", s.handleDeleteDraft)
 	s.mux.HandleFunc("GET /api/draft", s.handleGetDraft)
 	s.mux.HandleFunc("PUT /api/draft", s.handlePutDraft)
 	s.mux.HandleFunc("GET /api/draft/versions", s.handleVersions)
@@ -61,8 +68,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+	// Framing is refused unless FRAME_ANCESTORS names who may embed the app
+	// (e.g. a Home Assistant dashboard). X-Frame-Options cannot express an
+	// allow-list, so it is only sent in the deny case.
+	fa := "'none'"
+	if s.cfg.FrameAncestors != "" {
+		fa = s.cfg.FrameAncestors
+	} else {
+		h.Set("X-Frame-Options", "DENY")
+	}
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors "+fa)
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
 		// Mutations must come from our own page (CSRF belt-and-braces on top
@@ -87,13 +102,17 @@ type statusWriter struct {
 
 func (w *statusWriter) WriteHeader(c int) { w.code = c; w.ResponseWriter.WriteHeader(c) }
 
-// remoteUser is whatever Tinyauth (via Traefik forward-auth) put in the
-// Remote-User header. It only identifies whose draft this is; the app never
-// makes access decisions on it, so a missing header just means "default".
-func remoteUser(r *http.Request) (user, name string) {
-	user = strings.TrimSpace(r.Header.Get("Remote-User"))
-	name = strings.TrimSpace(r.Header.Get("Remote-Name"))
-	return
+// displayName is the name shown on the message preview. It is cosmetic only:
+// the app has one draft and no notion of users. AUTHOR_NAME wins; otherwise
+// whatever the forward-auth proxy passed along (absent on an IP bypass).
+func (s *Server) displayName(r *http.Request) string {
+	if s.cfg.AuthorName != "" {
+		return s.cfg.AuthorName
+	}
+	if n := strings.TrimSpace(r.Header.Get("Remote-Name")); n != "" {
+		return n
+	}
+	return strings.TrimSpace(r.Header.Get("Remote-User"))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -116,13 +135,12 @@ func readJSONBody(w http.ResponseWriter, r *http.Request, v any, max int64) bool
 }
 
 func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
-	user, name := remoteUser(r)
 	team := s.ws.Status().Team
 	if team == "" {
 		team = s.cfg.FallbackTeam
 	}
 	writeJSON(w, 200, map[string]any{
-		"user": user, "name": name, "team": team,
+		"name": s.displayName(r), "team": team,
 		"anniversary": map[string]string{"at": s.cfg.AnniversaryAt, "tz": s.cfg.AnniversaryTZ},
 		"status":      s.ws.Status(),
 		"limits":      map[string]int{"soft": 4000, "hard": 40000},
@@ -250,18 +268,61 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]string{"status": "refresh queued"})
 }
 
-func (s *Server) handleGetDraft(w http.ResponseWriter, r *http.Request) {
-	user, _ := remoteUser(r)
-	d, err := s.drafts.Get(user)
-	if err != nil {
-		writeErr(w, 500, err.Error())
+// draftID picks the draft a request is about: ?d=<id>, else the most recently
+// edited draft, else a fresh id (nothing is stored until something is typed).
+func (s *Server) draftID(r *http.Request) string {
+	if id := r.URL.Query().Get("d"); id != "" {
+		return id
+	}
+	if l := s.drafts.List(); len(l) > 0 {
+		return l[0].ID
+	}
+	return s.drafts.NewID()
+}
+
+func draftErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrBadID) {
+		writeErr(w, 400, "bad draft id")
 		return
 	}
-	writeJSON(w, 200, d)
+	writeErr(w, 500, err.Error())
+}
+
+type draftOut struct {
+	Draft
+	ID string `json:"id"`
+}
+
+func (s *Server) handleListDrafts(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"drafts": s.drafts.List()})
+}
+
+func (s *Server) handleNewDraft(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]string{"id": s.drafts.NewID()})
+}
+
+func (s *Server) handleDeleteDraft(w http.ResponseWriter, r *http.Request) {
+	switch err := s.drafts.Delete(r.PathValue("id")); {
+	case errors.Is(err, ErrBadID):
+		writeErr(w, 400, "bad draft id")
+	case err != nil:
+		writeErr(w, 404, "no such draft")
+	default:
+		writeJSON(w, 200, map[string]string{"status": "deleted"})
+	}
+}
+
+func (s *Server) handleGetDraft(w http.ResponseWriter, r *http.Request) {
+	id := s.draftID(r)
+	d, err := s.drafts.Get(id)
+	if err != nil {
+		draftErr(w, err)
+		return
+	}
+	writeJSON(w, 200, draftOut{d, id})
 }
 
 func (s *Server) handlePutDraft(w http.ResponseWriter, r *http.Request) {
-	user, _ := remoteUser(r)
 	var in struct {
 		Draft
 		BaseRev int64 `json:"baseRev"`
@@ -270,25 +331,24 @@ func (s *Server) handlePutDraft(w http.ResponseWriter, r *http.Request) {
 	if !readJSONBody(w, r, &in, maxDraftBytes+64<<10) {
 		return
 	}
-	d, err := s.drafts.Save(user, in.Draft, in.BaseRev, in.Force)
+	id := s.draftID(r)
+	d, err := s.drafts.Save(id, in.Draft, in.BaseRev, in.Force)
 	switch {
 	case errors.Is(err, ErrConflict):
-		writeJSON(w, 409, map[string]any{"error": "conflict", "current": d})
+		writeJSON(w, 409, map[string]any{"error": "conflict", "current": draftOut{d, id}})
 	case err != nil:
-		writeErr(w, 500, err.Error())
+		draftErr(w, err)
 	default:
-		writeJSON(w, 200, map[string]any{"rev": d.Rev, "updatedAt": d.UpdatedAt})
+		writeJSON(w, 200, map[string]any{"id": id, "rev": d.Rev, "updatedAt": d.UpdatedAt})
 	}
 }
 
 func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request) {
-	user, _ := remoteUser(r)
-	writeJSON(w, 200, map[string]any{"versions": s.drafts.Versions(user)})
+	writeJSON(w, 200, map[string]any{"versions": s.drafts.Versions(s.draftID(r))})
 }
 
 func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
-	user, _ := remoteUser(r)
-	d, err := s.drafts.Version(user, r.PathValue("id"))
+	d, err := s.drafts.Version(s.draftID(r), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, 404, "no such version")
 		return
@@ -297,14 +357,14 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
-	user, _ := remoteUser(r)
 	var in struct {
 		ID string `json:"id"`
 	}
 	if !readJSONBody(w, r, &in, 4<<10) {
 		return
 	}
-	d, err := s.drafts.Restore(user, in.ID)
+	id := s.draftID(r)
+	d, err := s.drafts.Restore(id, in.ID)
 	if err != nil {
 		writeErr(w, 404, "no such version")
 		return

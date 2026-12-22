@@ -19,6 +19,7 @@
     <button data-layout="line" title="Drag single lines">≡</button>
     <button data-layout="para" title="Drag whole paragraphs (blank-line separated)">¶</button>
   </div>
+  <button id="btnDrafts" class="btn ghost">Drafts</button>
   <button id="btnHistory" class="btn ghost">History</button>
   <div class="split-btn">
     <button id="btnCopy" class="btn primary">Copy for Slack</button>
@@ -53,6 +54,10 @@
 <dialog id="historyDlg">
   <form method="dialog" class="dlg-head"><b>Earlier versions</b><button class="btn ghost">Close</button></form>
   <div class="dlg-body"><ul id="historyList" class="history"></ul></div>
+</dialog>
+<dialog id="draftsDlg">
+  <form method="dialog" class="dlg-head"><b>Drafts</b><span class="spacer"></span><button type="button" id="btnNewDraft" class="btn primary">New draft</button><button class="btn ghost">Close</button></form>
+  <div class="dlg-body"><ul id="draftList" class="history"></ul></div>
 </dialog>
 <div id="toast" class="toast" hidden></div>
 

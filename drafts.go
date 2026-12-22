@@ -1,7 +1,7 @@
 package main
 
 import (
-	"crypto/sha1"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,9 +36,25 @@ type VersionInfo struct {
 
 var ErrConflict = errors.New("draft changed elsewhere")
 
-// DraftStore keeps one draft per authenticated user as a JSON file, plus
-// time-spaced snapshots so a bad paste or an accidental select-all+delete is
-// never the end of a long post.
+// DraftInfo is one row of the draft list.
+type DraftInfo struct {
+	ID        string    `json:"id"`
+	Rev       int64     `json:"rev"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	Chars     int       `json:"chars"`
+	Preview   string    `json:"preview"`
+}
+
+var ErrBadID = errors.New("bad draft id")
+
+// DraftStore keeps any number of drafts, each a directory with a draft.json
+// plus time-spaced snapshots, so a bad paste or an accidental
+// select-all+delete is never the end of a long post.
+//
+// The app is single-user: drafts belong to nobody, and who is logged in (or
+// whether anyone is, e.g. behind a forward-auth IP bypass) does not matter.
+// The layout is the same as the old per-user one, so a directory that used
+// to be "the draft of user X" simply shows up as a draft with id X.
 type DraftStore struct {
 	dir string
 	mu  sync.Mutex
@@ -50,29 +67,87 @@ func NewDraftStore(dir string) *DraftStore {
 	return &DraftStore{dir: dir, SnapshotEvery: 2 * time.Minute, KeepSnapshots: 80}
 }
 
-var unsafeUser = regexp.MustCompile(`[^a-z0-9._@-]`)
+// A draft id is a plain directory name: no separators, no leading dot.
+var safeDraftID = regexp.MustCompile(`^[a-z0-9_@-][a-z0-9._@-]{0,63}$`)
 
-// userDir maps the (untrusted-looking) Remote-User header to a safe directory name.
-func (s *DraftStore) userDir(user string) string {
-	u := strings.ToLower(strings.TrimSpace(user))
-	if u == "" {
-		u = "default"
+func (s *DraftStore) draftDir(id string) (string, error) {
+	if !safeDraftID.MatchString(id) || strings.Contains(id, "..") {
+		return "", ErrBadID
 	}
-	clean := unsafeUser.ReplaceAllString(u, "_")
-	if len(clean) > 48 || clean != u || strings.HasPrefix(clean, ".") {
-		h := sha1.Sum([]byte(u))
-		clean = strings.TrimLeft(unsafeUser.ReplaceAllString(u, "_"), ".")
-		if len(clean) > 24 {
-			clean = clean[:24]
-		}
-		clean += "-" + hex.EncodeToString(h[:4])
-	}
-	return filepath.Join(s.dir, clean)
+	return filepath.Join(s.dir, id), nil
 }
 
-func (s *DraftStore) load(user string) (Draft, error) {
+// NewID returns an id for a draft that does not exist yet. Nothing is
+// written until the first non-empty save.
+func (s *DraftStore) NewID() string {
+	var b [3]byte
+	rand.Read(b[:])
+	return "d" + strconv.FormatInt(time.Now().UnixMilli(), 36) + hex.EncodeToString(b[:])
+}
+
+func preview(text string, max int) string {
+	pv := strings.Join(strings.Fields(text), " ")
+	if r := []rune(pv); len(r) > max {
+		pv = string(r[:max]) + "…"
+	}
+	return pv
+}
+
+// List returns every stored draft, most recently edited first.
+func (s *DraftStore) List() []DraftInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, _ := os.ReadDir(s.dir)
+	out := []DraftInfo{}
+	for _, e := range entries {
+		if !e.IsDir() || !safeDraftID.MatchString(e.Name()) {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.dir, e.Name(), "draft.json"))
+		if err != nil {
+			continue
+		}
+		var d Draft
+		if json.Unmarshal(b, &d) != nil {
+			continue
+		}
+		out = append(out, DraftInfo{ID: e.Name(), Rev: d.Rev, UpdatedAt: d.UpdatedAt, Chars: len([]rune(d.Text)), Preview: preview(d.Text, 120)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// Delete moves a draft and its history to .trash inside the data directory
+// instead of removing it, so a wrong click is recoverable by hand.
+func (s *DraftStore) Delete(id string) error {
+	dir, err := s.draftDir(id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := os.Stat(dir); err != nil {
+		return err
+	}
+	trash := filepath.Join(s.dir, ".trash")
+	if err := os.MkdirAll(trash, 0o755); err != nil {
+		return err
+	}
+	return os.Rename(dir, filepath.Join(trash, fmt.Sprintf("%s-%d", id, time.Now().UnixMilli())))
+}
+
+func (s *DraftStore) load(id string) (Draft, error) {
 	var d Draft
-	b, err := os.ReadFile(filepath.Join(s.userDir(user), "draft.json"))
+	dir, err := s.draftDir(id)
+	if err != nil {
+		return d, err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "draft.json"))
 	if os.IsNotExist(err) {
 		return Draft{Mode: "line"}, nil
 	}
@@ -85,22 +160,22 @@ func (s *DraftStore) load(user string) (Draft, error) {
 	return d, nil
 }
 
-func (s *DraftStore) Get(user string) (Draft, error) {
+func (s *DraftStore) Get(id string) (Draft, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.load(user)
+	return s.load(id)
 }
 
 // Save stores a new revision. baseRev must match the stored revision unless
 // force is set; that is what makes two open tabs notice each other instead of
 // silently clobbering.
-func (s *DraftStore) Save(user string, in Draft, baseRev int64, force bool) (Draft, error) {
+func (s *DraftStore) Save(id string, in Draft, baseRev int64, force bool) (Draft, error) {
 	if len(in.Text) > maxDraftBytes {
 		return Draft{}, fmt.Errorf("draft too large")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, err := s.load(user)
+	cur, err := s.load(id)
 	if err != nil {
 		return cur, err
 	}
@@ -113,7 +188,7 @@ func (s *DraftStore) Save(user string, in Draft, baseRev int64, force bool) (Dra
 	if cur.Text == in.Text && cur.Mode == in.Mode && sameRefs(cur.Refs, in.Refs) {
 		return cur, nil // nothing changed: don't bump the revision
 	}
-	dir := s.userDir(user)
+	dir, _ := s.draftDir(id)
 	if cur.Rev > 0 && cur.Text != "" {
 		s.snapshotLocked(dir, cur, false)
 	}
@@ -159,10 +234,14 @@ func (s *DraftStore) snapshotLocked(dir string, old Draft, force bool) {
 	}
 }
 
-func (s *DraftStore) Versions(user string) []VersionInfo {
+func (s *DraftStore) Versions(id string) []VersionInfo {
+	dir, err := s.draftDir(id)
+	if err != nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	hist := filepath.Join(s.userDir(user), "history")
+	hist := filepath.Join(dir, "history")
 	entries, _ := os.ReadDir(hist)
 	var out []VersionInfo
 	for _, e := range entries {
@@ -174,11 +253,7 @@ func (s *DraftStore) Versions(user string) []VersionInfo {
 		if json.Unmarshal(b, &d) != nil {
 			continue
 		}
-		pv := strings.Join(strings.Fields(d.Text), " ")
-		if r := []rune(pv); len(r) > 90 {
-			pv = string(r[:90]) + "…"
-		}
-		out = append(out, VersionInfo{ID: strings.TrimSuffix(e.Name(), ".json"), Rev: d.Rev, UpdatedAt: d.UpdatedAt, Chars: len([]rune(d.Text)), Preview: pv})
+		out = append(out, VersionInfo{ID: strings.TrimSuffix(e.Name(), ".json"), Rev: d.Rev, UpdatedAt: d.UpdatedAt, Chars: len([]rune(d.Text)), Preview: preview(d.Text, 90)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
 	return out
@@ -186,13 +261,14 @@ func (s *DraftStore) Versions(user string) []VersionInfo {
 
 var safeID = regexp.MustCompile(`^[0-9]{16}-r[0-9]+$`)
 
-func (s *DraftStore) Version(user, id string) (Draft, error) {
-	if !safeID.MatchString(id) {
+func (s *DraftStore) Version(id, version string) (Draft, error) {
+	dir, err := s.draftDir(id)
+	if err != nil || !safeID.MatchString(version) {
 		return Draft{}, os.ErrNotExist
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	b, err := os.ReadFile(filepath.Join(s.userDir(user), "history", id+".json"))
+	b, err := os.ReadFile(filepath.Join(dir, "history", version+".json"))
 	if err != nil {
 		return Draft{}, err
 	}
@@ -202,18 +278,18 @@ func (s *DraftStore) Version(user, id string) (Draft, error) {
 
 // Restore makes an archived version the live draft. The current text is
 // always snapshotted first (bypassing the usual spacing) so restoring is undoable.
-func (s *DraftStore) Restore(user, id string) (Draft, error) {
-	old, err := s.Version(user, id)
+func (s *DraftStore) Restore(id, version string) (Draft, error) {
+	old, err := s.Version(id, version)
 	if err != nil {
 		return Draft{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur, err := s.load(user)
+	cur, err := s.load(id)
 	if err != nil {
 		return cur, err
 	}
-	dir := s.userDir(user)
+	dir, _ := s.draftDir(id)
 	if cur.Rev > 0 && cur.Text != "" {
 		s.snapshotLocked(dir, cur, true)
 	}
