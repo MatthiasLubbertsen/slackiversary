@@ -41,6 +41,7 @@ func main() {
 		AnniversaryAt: getenv("ANNIVERSARY", "12-21T15:53"),
 		AnniversaryTZ: getenv("ANNIVERSARY_TZ", "Europe/Amsterdam"),
 		FallbackTeam:  getenv("WORKSPACE_NAME", "Hack Club"),
+		AuthorName:    strings.TrimSpace(os.Getenv("AUTHOR_NAME")),
 	}
 	var api *SlackClient
 	if tok := readToken(); tok != "" {

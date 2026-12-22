@@ -7,7 +7,7 @@ A small editor for writing one long, personal Slack post (a Slackiversary thank-
 * **Go, single static binary** (stdlib only), dark UI, no build step.
 * **Renders like Slack**: `:emoji:` (standard and the workspace's custom images, aliases, skin tones), `#channel` links, `@person` pills, `@channel`/`@here`, and mrkdwn (bold, italic, strike, code, code blocks, quotes, lists, links).
 * **Autocomplete** for `:`, `#` and `@` while you type. Display names with spaces, brackets or unicode (`Kate (凯特)`) work; the pick is pinned to the person's Slack ID.
-* **Autosave** to the server (per user), 2-tab conflict detection, crash recovery, and a version history.
+* **Autosave** to the server (one draft for the whole app), 2-tab conflict detection, crash recovery, and a version history.
 * **Drag lines** (≡) or whole paragraphs (¶) to reorder. `Alt`+`↑/↓` moves the line you're editing.
 * **Copy for Slack**: rich text + plain fallback, or mrkdwn with real IDs for the API.
 * Auth is not built in: Tinyauth via Traefik forward-auth (see below).
@@ -29,6 +29,7 @@ No token? It still runs (formatting + standard emoji), with a banner saying so.
 | `DATA_DIR` | `./data/var` | drafts, history, Slack caches |
 | `ADDR` | `:8080` | |
 | `ANNIVERSARY`, `ANNIVERSARY_TZ` | `12-21T15:53`, `Europe/Amsterdam` | |
+| `AUTHOR_NAME` | | name shown on the message preview; falls back to the `Remote-Name` / `Remote-User` header, then "You" |
 | `REFRESH_EMOJI` / `_CHANNELS` / `_USERS` | `30m` / `1h` / `24h` | local mode only (emoji always) |
 | `SNAPSHOT_EVERY` | `2m` | how often an older revision is archived to History |
 | `SLACK_API_URL` | `https://slack.com/api` | point at `cmd/mockslack` for development |
@@ -63,7 +64,9 @@ docker compose up -d --build    # or build it locally
 
 CI (`.github/workflows/docker.yml`) runs the tests, builds the image on every PR, and pushes to GHCR from `main`. If the package is private, `docker login ghcr.io` first or make it public.
 
-The app trusts the `Remote-User` / `Remote-Name` headers only to decide whose draft it is and what name to show on the message; it makes no access decisions. Because of that it **must not be reachable except through Traefik** (the compose file only `expose`s the port). If the headers don't arrive, make sure your Tinyauth middleware lists them in `authResponseHeaders` (e.g. `remote-user,remote-name`); the app works without them, using one shared `default` draft.
+This is a **single-user app: there is exactly one draft**, and everyone who can reach the app sees and edits it. Who is logged in does not matter, and neither does whether anyone is: a Tinyauth IP bypass (no login from a trusted address, e.g. for an iframe in Home Assistant) gets the same draft as a logged-in session. The `Remote-Name` / `Remote-User` headers are only used as the name on the message preview, and `AUTHOR_NAME` overrides them (set it if you use an IP bypass, since a bypassed request carries no headers). The app makes no access decisions at all, so it **must not be reachable except through Traefik** (the compose file only `expose`s the port).
+
+Upgrading from the per-user version: on first start the most recently edited non-empty per-user draft (with its history) becomes the single draft. Other per-user folders are left in `DATA_DIR/drafts/`.
 
 ## Development & tests
 

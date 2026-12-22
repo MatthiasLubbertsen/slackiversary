@@ -27,25 +27,52 @@ func do(s *Server, method, path, body string, hdr map[string]string) *httptest.R
 	return w
 }
 
-func TestRemoteUserHeaderSelectsDraftAndInit(t *testing.T) {
+func TestOneDraftWhoeverAsks(t *testing.T) {
 	s := testServer(t)
 	h := map[string]string{"Remote-User": "matthias", "Remote-Name": "Matthias"}
 	if w := do(s, "PUT", "/api/draft", `{"text":"hello","baseRev":0}`, h); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
+	// another login, and no login at all (forward-auth IP bypass), see the same draft
+	for _, hdr := range []map[string]string{h, {"Remote-User": "ssu"}, nil} {
+		var d Draft
+		json.Unmarshal(do(s, "GET", "/api/draft", "", hdr).Body.Bytes(), &d)
+		if d.Text != "hello" || d.Rev != 1 {
+			t.Fatalf("%v sees %+v", hdr, d)
+		}
+	}
+	if w := do(s, "PUT", "/api/draft", `{"text":"hello there","baseRev":1}`, nil); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
 	var d Draft
 	json.Unmarshal(do(s, "GET", "/api/draft", "", h).Body.Bytes(), &d)
-	if d.Text != "hello" {
+	if d.Text != "hello there" {
 		t.Fatalf("%+v", d)
 	}
-	json.Unmarshal(do(s, "GET", "/api/draft", "", map[string]string{"Remote-User": "other"}).Body.Bytes(), &d)
-	if d.Text != "" {
-		t.Fatal("drafts leaked across users")
+}
+
+func TestInitName(t *testing.T) {
+	s := testServer(t)
+	name := func(hdr map[string]string) any {
+		var init map[string]any
+		json.Unmarshal(do(s, "GET", "/api/init", "", hdr).Body.Bytes(), &init)
+		if init["team"] != "Hack Club" {
+			t.Fatalf("%v", init)
+		}
+		return init["name"]
 	}
-	var init map[string]any
-	json.Unmarshal(do(s, "GET", "/api/init", "", h).Body.Bytes(), &init)
-	if init["user"] != "matthias" || init["name"] != "Matthias" || init["team"] != "Hack Club" {
-		t.Fatalf("%v", init)
+	if n := name(map[string]string{"Remote-User": "matthias", "Remote-Name": "Matthias L"}); n != "Matthias L" {
+		t.Fatalf("header name: %v", n)
+	}
+	if n := name(nil); n != "" {
+		t.Fatalf("no header, no AUTHOR_NAME: %v", n)
+	}
+	s.cfg.AuthorName = "Matthias"
+	if n := name(nil); n != "Matthias" {
+		t.Fatalf("AUTHOR_NAME on a bypassed request: %v", n)
+	}
+	if n := name(map[string]string{"Remote-Name": "ssu"}); n != "Matthias" {
+		t.Fatalf("AUTHOR_NAME must win: %v", n)
 	}
 }
 

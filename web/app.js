@@ -430,7 +430,7 @@
     for (const k of Object.keys(S.refs)) if (used.has(k)) refs[k] = S.refs[k];
     return { text: t, refs, mode: S.layout };
   }
-  const backupKey = () => 'slackiversary:backup:' + (S.me.user || 'default');
+  const backupKey = () => 'slackiversary:backup'; // one draft, so one crash backup (not keyed on a user)
   function backup() { try { localStorage.setItem(backupKey(), JSON.stringify({ ...currentDraft(), baseRev: S.rev, at: Date.now() })); } catch (e) { /* quota */ } }
 
   async function save(force) {
@@ -582,10 +582,10 @@
   async function boot() {
     let init = {};
     try { init = await (await fetch('/api/init')).json(); } catch (e) { showBanner('Cannot reach the server.', 'err'); }
-    S.me = { user: init.user || '', name: init.name || '' }; S.team = init.team || ''; S.anniv = init.anniversary; S.status = init.status;
+    S.me = { name: init.name || '' }; S.team = init.team || ''; S.anniv = init.anniversary; S.status = init.status;
     if (init.limits) S.limits = init.limits;
     S.teamUrl = (init.status && init.status.teamUrl) || '';
-    const who = S.me.name || S.me.user || 'You';
+    const who = S.me.name || 'You';
     $('#msgName').textContent = who; $('#msgAvatar').textContent = who.trim()[0].toUpperCase();
     $('#msgTime').textContent = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
     renderAnniv(); setInterval(renderAnniv, 30000); renderStatus();
