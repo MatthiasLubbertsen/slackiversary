@@ -30,6 +30,7 @@ No token? It still runs (formatting + standard emoji), with a banner saying so.
 | `DATA_DIR` | `./data/var` | drafts, history, Slack caches |
 | `ADDR` | `:8080` | |
 | `ANNIVERSARY`, `ANNIVERSARY_TZ` | `12-21T15:53`, `Europe/Amsterdam` | |
+| `FRAME_ANCESTORS` | | who may embed the app in an iframe: origins separated by spaces (`http://homeassistant.local:8123`), or `*`. Empty = framing refused. |
 | `AUTHOR_NAME` | | name shown on the message preview; falls back to the `Remote-Name` / `Remote-User` header, then "You" |
 | `REFRESH_EMOJI` / `_CHANNELS` / `_USERS` | `30m` / `1h` / `24h` | local mode only (emoji always) |
 | `SNAPSHOT_EVERY` | `2m` | how often an older revision is archived to History |

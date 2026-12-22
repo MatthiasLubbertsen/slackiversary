@@ -28,6 +28,9 @@ type Config struct {
 	AnniversaryTZ string
 	FallbackTeam  string
 	AuthorName    string // optional fixed name on the message preview
+	// FrameAncestors is a CSP frame-ancestors source list ("*", or origins
+	// separated by spaces). Empty means the app cannot be framed.
+	FrameAncestors string
 }
 
 type Server struct {
@@ -65,8 +68,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
-	h.Set("X-Frame-Options", "DENY")
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+	// Framing is refused unless FRAME_ANCESTORS names who may embed the app
+	// (e.g. a Home Assistant dashboard). X-Frame-Options cannot express an
+	// allow-list, so it is only sent in the deny case.
+	fa := "'none'"
+	if s.cfg.FrameAncestors != "" {
+		fa = s.cfg.FrameAncestors
+	} else {
+		h.Set("X-Frame-Options", "DENY")
+	}
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors "+fa)
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
 		// Mutations must come from our own page (CSRF belt-and-braces on top

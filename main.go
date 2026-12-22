@@ -34,14 +34,26 @@ func readToken() string {
 	return strings.TrimSpace(os.Getenv("SLACK_TOKEN"))
 }
 
+// frameAncestors cleans FRAME_ANCESTORS into a CSP source list. Anything that
+// could break out of the directive (or the header) disables framing instead.
+func frameAncestors(v string) string {
+	v = strings.Join(strings.Fields(v), " ")
+	if strings.ContainsAny(v, ";,\r\n\"") {
+		log.Printf("FRAME_ANCESTORS ignored: use origins separated by spaces, or *")
+		return ""
+	}
+	return v
+}
+
 func main() {
 	cfg := Config{
-		Addr:          getenv("ADDR", ":8080"),
-		DataDir:       getenv("DATA_DIR", "./data/var"),
-		AnniversaryAt: getenv("ANNIVERSARY", "12-21T15:53"),
-		AnniversaryTZ: getenv("ANNIVERSARY_TZ", "Europe/Amsterdam"),
-		FallbackTeam:  getenv("WORKSPACE_NAME", "Hack Club"),
-		AuthorName:    strings.TrimSpace(os.Getenv("AUTHOR_NAME")),
+		Addr:           getenv("ADDR", ":8080"),
+		DataDir:        getenv("DATA_DIR", "./data/var"),
+		AnniversaryAt:  getenv("ANNIVERSARY", "12-21T15:53"),
+		AnniversaryTZ:  getenv("ANNIVERSARY_TZ", "Europe/Amsterdam"),
+		FallbackTeam:   getenv("WORKSPACE_NAME", "Hack Club"),
+		AuthorName:     strings.TrimSpace(os.Getenv("AUTHOR_NAME")),
+		FrameAncestors: frameAncestors(os.Getenv("FRAME_ANCESTORS")),
 	}
 	var api *SlackClient
 	if tok := readToken(); tok != "" {

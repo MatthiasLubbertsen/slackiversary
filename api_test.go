@@ -186,3 +186,24 @@ func TestStaticAndSecurityHeaders(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+func TestFraming(t *testing.T) {
+	s := testServer(t)
+	w := do(s, "GET", "/", "", nil)
+	if w.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("framing must be refused by default: %v", w.Header())
+	}
+	s.cfg.FrameAncestors = frameAncestors("  http://homeassistant.local:8123   https://ha.example.com ")
+	w = do(s, "GET", "/", "", nil)
+	if w.Header().Get("X-Frame-Options") != "" || !strings.HasSuffix(w.Header().Get("Content-Security-Policy"), "frame-ancestors http://homeassistant.local:8123 https://ha.example.com") {
+		t.Fatalf("%v", w.Header())
+	}
+	for _, bad := range []string{"*; script-src *", "a,b", "\"x\""} {
+		if frameAncestors(bad) != "" {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	if frameAncestors("*") != "*" {
+		t.Fatal("* must be allowed")
+	}
+}
